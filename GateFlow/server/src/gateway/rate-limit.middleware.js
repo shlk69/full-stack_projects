@@ -1,5 +1,6 @@
 
-import {redis} from "../config/redis.js";
+import { redis } from "../config/redis.js";
+import { logGatewayError } from "./gateway-error.utils.js";
 
 // Atomically increment the counter and set its expiration.
 const RATE_LIMIT_SCRIPT = `
@@ -54,13 +55,24 @@ export const rateLimitMiddleware = async (req, res, next) => {
         });
 
         // Reject requests exceeding the configured limit.
-        if (currentCount > maxRequests) {
-            res.set("Retry-After", String(Math.max(1, ttl)));
+        if (current > maxRequests) {
+            await logGatewayError({
+                req,
+                errorCode: "RATE_LIMIT_EXCEEDED",
+                errorType: "RATE_LIMIT",
+                message: "Environment rate limit exceeded",
+                statusCode: 429,
+            });
+
+            res.setHeader("Retry-After", String(ttl > 0 ? ttl : windowSeconds));
 
             return res.status(429).json({
                 success: false,
-                message: "Too many requests. Please try again later.",
-                retryAfter: Math.max(1, ttl),
+                error: {
+                    code: "RATE_LIMIT_EXCEEDED",
+                    message: "Too many requests. Please try again later.",
+                },
+                requestId: req.requestId,
             });
         }
 

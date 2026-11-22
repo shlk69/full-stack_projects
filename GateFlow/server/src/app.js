@@ -9,6 +9,11 @@ import environmenRouter from './routes/environment.routes.js'
 import apiConfigRouter from './routes/api-configuration.routes.js'
 import apiKeyRouter from './routes/api-key.routes.js'
 import gatewayRouter from './gateway/gateway.routes.js'
+import analyticsRouter from './routes/analytics.routes.js'
+import requestLogRouter from './routes/request-log.routes.js'
+import gatewayErrorRouter from './routes/gateway-error.routes.js'
+
+
 
 
 export const app = express();
@@ -35,8 +40,10 @@ app.use("/api/v1", environmenRouter);
 app.use("/api/v1", apiConfigRouter);
 app.use("/api/v1", apiKeyRouter);
 app.use("/api/v1", apiKeyRouter);
-app.use('/gateway',gatewayRouter)
-
+app.use("/gateway", gatewayRouter)
+app.use("/api/v1", analyticsRouter);
+app.use("/api/v1", requestLogRouter);
+app.use("/api/v1", gatewayErrorRouter);
 
 app.get("/", (req, res) => {
     res.status(200).send("GateFlow server is live");

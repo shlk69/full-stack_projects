@@ -1,32 +1,43 @@
 
 import { ApiConfiguration } from "../models/api-configuration.model.js";
+import { logGatewayError } from "./gateway-error.utils.js";
 
 export const matchApiConfiguration = async (req, res, next) => {
     try {
         const environmentId = req.environment?._id;
 
+        // 1. Ensure environment authentication exists.
         if (!environmentId) {
+            await logGatewayError({
+                req,
+                errorCode: "ENVIRONMENT_AUTH_REQUIRED",
+                errorType: "AUTHENTICATION",
+                message: "Environment authentication context is missing",
+                statusCode: 401,
+            });
+
             return res.status(401).json({
                 success: false,
                 message: "Environment authentication required",
+                requestId: req.requestId,
             });
         }
 
-        // 1. Get the incoming request path and method.
+        // 2. Get incoming request path and method.
         const requestPath = req.path;
         const requestMethod = req.method.toUpperCase();
 
-        // 2. Fetch active API configurations for this environment.
+        // 3. Fetch active API configurations.
         const configurations = await ApiConfiguration.find({
             environmentId,
             status: "active",
         }).lean();
 
-        // 3. Match path prefixes.
-        // Longest prefix wins, so /users/admin takes priority over /users.
+        // 4. Match path prefixes.
         const matchingConfigurations = configurations
             .filter((config) => {
-                const prefix = config.pathPrefix.replace(/\/+$/, "") || "/";
+                const prefix =
+                    config.pathPrefix?.replace(/\/+$/, "") || "/";
 
                 if (prefix === "/") {
                     return true;
@@ -38,35 +49,59 @@ export const matchApiConfiguration = async (req, res, next) => {
                 );
             })
             .sort((a, b) => {
-                return b.pathPrefix.length - a.pathPrefix.length;
+                const prefixA = a.pathPrefix?.replace(/\/+$/, "") || "/";
+                const prefixB = b.pathPrefix?.replace(/\/+$/, "") || "/";
+
+                return prefixB.length - prefixA.length;
             });
 
+        // 5. Handle unmatched routes.
         if (matchingConfigurations.length === 0) {
+            await logGatewayError({
+                req,
+                errorCode: "API_ROUTE_NOT_FOUND",
+                errorType: "ROUTING",
+                message: "No active API configuration matched the request",
+                statusCode: 404,
+            });
+
             return res.status(404).json({
                 success: false,
                 message: "No API configuration found for this endpoint",
+                requestId: req.requestId,
             });
         }
 
-        // 4. Check whether the HTTP method is allowed.
+        // 6. Select the longest matching prefix.
         const matchedConfig = matchingConfigurations[0];
 
-        const allowedMethods = matchedConfig.allowedMethods.map((method) =>
-            method.toUpperCase()
+        // 7. Validate HTTP method.
+        const allowedMethods = (matchedConfig.allowedMethods || []).map(
+            (method) => method.toUpperCase()
         );
 
         if (!allowedMethods.includes(requestMethod)) {
+            await logGatewayError({
+                req,
+                errorCode: "METHOD_NOT_ALLOWED",
+                errorType: "ROUTING",
+                message: "HTTP method is not allowed by the API configuration",
+                statusCode: 405,
+            });
+
             res.set("Allow", allowedMethods.join(", "));
 
             return res.status(405).json({
                 success: false,
                 message: "HTTP method not allowed",
                 allowedMethods,
+                requestId: req.requestId,
             });
         }
 
-        // 5. Remove the matched prefix to get the upstream path.
-        const prefix = matchedConfig.pathPrefix.replace(/\/+$/, "") || "/";
+        // 8. Remove matched prefix to get upstream path.
+        const prefix =
+            matchedConfig.pathPrefix?.replace(/\/+$/, "") || "/";
 
         let upstreamPath;
 
@@ -76,13 +111,27 @@ export const matchApiConfiguration = async (req, res, next) => {
             upstreamPath = requestPath.slice(prefix.length) || "/";
         }
 
-        // 6. Attach matched configuration to request.
+        // 9. Attach matched configuration to request.
         req.apiConfiguration = matchedConfig;
         req.upstreamPath = upstreamPath;
 
         next();
-
     } catch (error) {
-        next(error);
+        console.error("API configuration matching error:", error.message);
+
+        // 10. Record internal routing error.
+        await logGatewayError({
+            req,
+            errorCode: "API_MATCHING_FAILED",
+            errorType: "INTERNAL",
+            message: "An internal error occurred while matching API configuration",
+            statusCode: 500,
+        });
+
+        return res.status(500).json({
+            success: false,
+            message: "Unable to match API configuration",
+            requestId: req.requestId,
+        });
     }
 };

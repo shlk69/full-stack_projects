@@ -1,6 +1,7 @@
 
 import axios from "axios";
 import { pipeline } from "stream/promises";
+import { logGatewayError } from "./gateway-error.utils.js";
 
 const HOP_BY_HOP_HEADERS = [
     "connection",
@@ -105,18 +106,48 @@ export const upstreamProxyMiddleware = async (req, res, next) => {
             return;
         }
 
-        if (error.code === "ECONNABORTED" || error.code === "ETIMEDOUT") {
-            return res.status(504).json({
-                success: false,
+        let errorDetails;
+
+        if (
+            error.code === "ECONNABORTED" ||
+            error.code === "ETIMEDOUT"
+        ) {
+            errorDetails = {
+                errorCode: "UPSTREAM_TIMEOUT",
+                errorType: "TIMEOUT",
                 message: "Upstream server timed out",
-            });
+                statusCode: 504,
+            };
+        } else if (
+            error.code === "ECONNREFUSED" ||
+            error.code === "ENOTFOUND" ||
+            error.code === "EHOSTUNREACH"
+        ) {
+            errorDetails = {
+                errorCode: "UPSTREAM_UNAVAILABLE",
+                errorType: "UPSTREAM",
+                message: "Upstream server is unavailable",
+                statusCode: 502,
+            };
+        } else {
+            errorDetails = {
+                errorCode: "UPSTREAM_REQUEST_FAILED",
+                errorType: "UPSTREAM",
+                message: "Unable to process upstream request",
+                statusCode: 502,
+            };
         }
 
-        console.error("Upstream proxy error:", error.message);
+        void logGatewayError({
+            req,
+            ...errorDetails,
+        });
 
-        return res.status(502).json({
+        return res.status(errorDetails.statusCode).json({
             success: false,
-            message: "Unable to reach upstream server",
+            message: errorDetails.message,
+            requestId: req.requestId,
+            errorCode: errorDetails.errorCode,
         });
     }
 };
