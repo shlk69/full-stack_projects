@@ -6,7 +6,7 @@ console.log('Connecting to:', process.env.REDIS_URL)
 export const redis = new Redis(process.env.REDIS_URL, {
     maxRetriesPerRequest: 3,
     retryStrategy(times) {
-        return Math.min(times * 500,3000)
+        return Math.min(times * 500, 3000)
     }
 })
 
@@ -15,5 +15,5 @@ redis.on('connect', () => {
 })
 
 redis.on('error', (error) => {
-    console.error('Redis connection error:',error.message)
+    console.error('Redis connection error:', error.message)
 })

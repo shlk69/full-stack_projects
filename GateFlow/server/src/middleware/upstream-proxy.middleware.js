@@ -1,7 +1,10 @@
-// src/middleware/upstream-proxy.middleware.js
 
 import axios from "axios";
-import { resolveAndPinUpstream,UpstreamSecurityError } from "../utils/ssrf-protection.utils.js";
+
+import {
+    resolveAndPinUpstream,
+    UpstreamSecurityError,
+} from "../utils/ssrf-protection.utils.js";
 
 const BLOCKED_REQUEST_HEADERS = new Set([
     "host",
@@ -19,6 +22,8 @@ const BLOCKED_REQUEST_HEADERS = new Set([
 
 const BLOCKED_RESPONSE_HEADERS = new Set([
     "connection",
+    "content-length",
+    "content-encoding",
     "transfer-encoding",
     "upgrade",
     "keep-alive",
@@ -63,6 +68,44 @@ const getSafeResponseHeaders = (headers) => {
     return safeHeaders;
 };
 
+// Classify upstream transport errors
+const classifyUpstreamError = (error) => {
+    if (
+        error.code === "ECONNABORTED" ||
+        error.code === "ETIMEDOUT"
+    ) {
+        return {
+            statusCode: 504,
+            message: "Upstream server timed out",
+            errorType: "UPSTREAM_TIMEOUT",
+        };
+    }
+
+    const networkErrorCodes = [
+        "ECONNREFUSED",
+        "ECONNRESET",
+        "ENOTFOUND",
+        "EAI_AGAIN",
+        "EHOSTUNREACH",
+        "ENETUNREACH",
+        "EPIPE",
+    ];
+
+    if (networkErrorCodes.includes(error.code)) {
+        return {
+            statusCode: 502,
+            message: "Unable to connect to upstream server",
+            errorType: "UPSTREAM_CONNECTION_ERROR",
+        };
+    }
+
+    return {
+        statusCode: 502,
+        message: "Upstream request failed",
+        errorType: "UPSTREAM_ERROR",
+    };
+};
+
 export const upstreamProxyMiddleware = async (req, res) => {
     let connection;
 
@@ -81,14 +124,29 @@ export const upstreamProxyMiddleware = async (req, res) => {
             req.upstreamPath || req.path
         );
 
-        // Resolve, validate and pin the upstream destination on every request.
-        connection = await resolveAndPinUpstream(upstreamUrl.toString());
+        // Resolve, validate and pin the upstream destination.
+        connection = await resolveAndPinUpstream(
+            upstreamUrl.toString()
+        );
+
+        // Use the timeout configured for this API.
+        const configuredTimeout = Number(apiConfiguration.timeoutMs);
+
+        const timeout =
+            Number.isFinite(configuredTimeout) &&
+                configuredTimeout > 0
+                ? configuredTimeout
+                : 10000;
 
         const response = await axios.request({
             url: connection.url.toString(),
+
             method: req.method,
+
             headers: getForwardedHeaders(req.headers),
+
             params: req.query,
+
             data: ["GET", "HEAD"].includes(req.method.toUpperCase())
                 ? undefined
                 : req.body,
@@ -96,20 +154,33 @@ export const upstreamProxyMiddleware = async (req, res) => {
             httpAgent: connection.httpAgent,
             httpsAgent: connection.httpsAgent,
 
-            // Do not allow Axios to follow redirects to internal addresses.
+            // Never follow upstream redirects.
             maxRedirects: 0,
 
-            // Do not let environment proxy variables bypass our pinned connection.
+            // Prevent environment proxy settings from bypassing
+            // our pinned DNS connection.
             proxy: false,
 
-            timeout: 30000,
+            timeout,
+
             responseType: "arraybuffer",
 
-            // Forward upstream 4xx/5xx responses to the original caller.
+            // Preserve upstream 4xx and 5xx responses.
             validateStatus: () => true,
         });
 
-        const responseHeaders = getSafeResponseHeaders(response.headers);
+        // Do not expose upstream redirect destinations to clients.
+        if (response.status >= 300 && response.status < 400) {
+            return res.status(502).json({
+                success: false,
+                message: "Upstream redirects are not supported",
+                errorType: "UPSTREAM_REDIRECT_BLOCKED",
+            });
+        }
+
+        const responseHeaders = getSafeResponseHeaders(
+            response.headers
+        );
 
         res.status(response.status);
 
@@ -118,20 +189,27 @@ export const upstreamProxyMiddleware = async (req, res) => {
         }
 
         return res.send(response.data);
+
     } catch (error) {
-        // Keep your existing structured gateway-error logging call here.
-        // Log the error category and request metadata, never API keys or secrets.
+        // SSRF protection rejection.
+        if (error instanceof UpstreamSecurityError) {
+            return res.status(403).json({
+                success: false,
+                message: "Upstream destination is not allowed",
+                errorType: "SSRF_BLOCKED",
+            });
+        }
 
-        const isBlockedDestination =
-            error instanceof UpstreamSecurityError;
+        const classifiedError = classifyUpstreamError(error);
 
-        return res.status(isBlockedDestination ? 403 : 502).json({
+        return res.status(classifiedError.statusCode).json({
             success: false,
-            message: isBlockedDestination
-                ? "Upstream destination is not allowed"
-                : "Unable to reach upstream server",
+            message: classifiedError.message,
+            errorType: classifiedError.errorType,
         });
+
     } finally {
+        // Always release pinned HTTP/HTTPS agents.
         connection?.destroy();
     }
 };

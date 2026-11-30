@@ -5,7 +5,9 @@ import { requestLoggingMiddleware } from "./request-logging.middleware.js";
 import { authenticateApiKey } from "./gateway.middleware.js";
 import { rateLimitMiddleware } from "./rate-limit.middleware.js";
 import { matchApiConfiguration } from "./api-matching.middleware.js";
-import { upstreamProxyMiddleware } from "./upstream-proxy.middleware.js";
+import { circuitBreakerMiddleware } from "./circuit-breaker.middleware.js";
+
+import { upstreamProxyMiddleware } from "../middleware/upstream-proxy.middleware.js";
 
 const router = express.Router();
 
@@ -15,6 +17,8 @@ router.all(
     authenticateApiKey,
     rateLimitMiddleware,
     matchApiConfiguration,
+    circuitBreakerMiddleware,
     upstreamProxyMiddleware
 );
+
 export default router;
