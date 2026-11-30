@@ -1,8 +1,11 @@
-import mongoose from "mongoose";
 import { ApiConfiguration } from "../models/api-configuration.model.js";
 import { Environment } from "../models/environment.model.js";
 import { Project } from "../models/project.model.js";
 import { Organization } from "../models/organization.model.js";
+import {
+    validateUpstreamUrl,
+    UpstreamSecurityError,
+} from "../utils/ssrf-protection.utils.js";
 
 // Helper: Get environment, project and organization permissions
 const getEnvironmentContext = async (environmentId, userId) => {
@@ -82,6 +85,18 @@ export const createApiConfiguration = async (req, res, next) => {
             return res.status(403).json({
                 success: false,
                 message: "You don't have permission to create APIs",
+            });
+        }
+        // Validate upstream URL before saving configuration
+        try {
+            await validateUpstreamUrl(baseUrl);
+        } catch (error) {
+            return res.status(400).json({
+                success: false,
+                message:
+                    error instanceof UpstreamSecurityError
+                        ? error.message
+                        : "Unable to validate upstream URL. Check that the hostname is valid and resolvable.",
             });
         }
 
@@ -213,6 +228,20 @@ export const updateApiConfiguration = async (req, res, next) => {
                 message: "You don't have permission to update this API",
             });
         }
+        // Validate new upstream URL only when baseUrl is being changed
+        if (req.body.baseUrl !== undefined) {
+            try {
+                await validateUpstreamUrl(req.body.baseUrl);
+            } catch (error) {
+                return res.status(400).json({
+                    success: false,
+                    message:
+                        error instanceof UpstreamSecurityError
+                            ? error.message
+                            : "Unable to validate upstream URL. Check that the hostname is valid and resolvable.",
+                });
+            }
+        }
 
         const allowedFields = [
             "name",
@@ -287,4 +316,14 @@ export const deleteApiConfiguration = async (req, res, next) => {
     } catch (error) {
         next(error);
     }
+};
+
+
+
+export const validateUpstreamUrl = async (inputUrl) => {
+    const connection = await resolveAndPinUpstream(inputUrl);
+
+    connection.destroy();
+
+    return true;
 };

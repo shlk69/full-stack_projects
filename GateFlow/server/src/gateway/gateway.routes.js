@@ -9,12 +9,12 @@ import { upstreamProxyMiddleware } from "./upstream-proxy.middleware.js";
 
 const router = express.Router();
 
-router.use(
+router.all(
+    "/*",
     requestLoggingMiddleware,
     authenticateApiKey,
     rateLimitMiddleware,
     matchApiConfiguration,
     upstreamProxyMiddleware
 );
-
 export default router;
